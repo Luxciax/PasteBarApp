@@ -1,0 +1,57 @@
+name: Fixed Windows Release
+on:
+  push:
+    tags:
+      - 'v0.8.0-fixed.1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fixed-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Fetch public GitHub packages over HTTPS
+        run: |
+          git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
+          git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - name: Build unsigned Windows installer
+        run: npx tauri build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: Publish GitHub pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = @(Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
+          $notes = @'
+          Based on upstream PasteBar v0.8.0.
+
+          - Immediate history and transformed-text copying.
+          - Remove extra Quick Paste delay.
+          - Retry clipboard writes and restart the Windows clipboard monitor after failure.
+          - Skip clipboard access for excluded applications.
+
+          Windows x64 installer built using GitHub Actions. Unsigned; Windows runtime testing has not been performed. This is an unofficial fork, not an upstream release.
+          '@
+          $notesPath = Join-Path $env:RUNNER_TEMP 'pastebar-release-notes.md'
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+          gh release create $env:GITHUB_REF_NAME $installer[0].FullName --repo $env:GITHUB_REPOSITORY --verify-tag --prerelease --title 'PasteBar Fixed v0.8.0-fixed.1' --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
