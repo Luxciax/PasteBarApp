@@ -439,6 +439,28 @@ where
         return CallbackResult::Next;
       }
 
+      // Excluded apps should not have their clipboard opened at all.
+      let settings = self.app_handle.state::<AppSettings>().all();
+      if settings
+        .get("isExclusionAppListEnabled")
+        .and_then(|setting| setting.value_bool)
+        .unwrap_or(false)
+      {
+        if let Some(list) = settings
+          .get("historyExclusionAppList")
+          .and_then(|setting| setting.value_text.as_ref())
+        {
+          let excluded_apps: Vec<String> = list.lines().map(|name| name.trim().to_owned()).collect();
+          let mut source = ClipboardSource::new(None);
+          source.set_copy(get_active_app_name(), clipboard_owner_app_name());
+          if source.may_be_one_of(&excluded_apps) {
+            self.last_sequence_number = sequence_number;
+            self.unread_content = None;
+            return CallbackResult::Next;
+          }
+        }
+      }
+
       let (mut new_sequence_number, mut source, content) = capture_quiet_clipboard(
         clipboard_win::seq_num,
         cached_active_app_name(),
@@ -940,16 +962,34 @@ fn get_image_safe() -> Result<ImageData<'static>, String> {
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
   Builder::new("clipboard")
     .setup(|app, _api| {
-      let clipboard_manager = Arc::new(Mutex::new(ClipboardManager::default()));
-
       let app_handle = app.clone();
 
-      let running = Arc::new(Mutex::new(false));
+      #[cfg(target_os = "windows")]
+      std::thread::Builder::new()
+        .name("clipboard-monitor-supervisor".to_string())
+        .spawn(move || loop {
+          let monitor = ClipboardMonitor::new(
+            app_handle.clone(),
+            Arc::new(Mutex::new(false)),
+            Arc::new(Mutex::new(ClipboardManager::default())),
+          );
+          let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Master::new(monitor).run()
+          }));
+          match result {
+            Ok(Ok(())) => eprintln!("Clipboard monitor stopped; restarting"),
+            Ok(Err(error)) => eprintln!("Clipboard monitor error: {}; restarting", error),
+            Err(_) => eprintln!("Clipboard monitor panicked; restarting"),
+          }
+          std::thread::sleep(std::time::Duration::from_millis(250));
+        })?;
+
+      #[cfg(not(target_os = "windows"))]
       tauri::async_runtime::spawn(async move {
         let _ = Master::new(ClipboardMonitor::new(
           app_handle,
-          running,
-          Arc::clone(&clipboard_manager),
+          Arc::new(Mutex::new(false)),
+          Arc::new(Mutex::new(ClipboardManager::default())),
         ))
         .run();
       });

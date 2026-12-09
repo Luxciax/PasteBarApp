@@ -43,26 +43,25 @@ export const useSpecialCopyPasteHistoryItem = ({
       // Apply the text transformation - this will throw if it fails
       const transformedText = await applyTransform(value, transformId)
 
-      // Only copy if transformation was successful
-      setTimeout(() => {
-        invoke('copy_text', { text: transformedText })
-          .then(res => {
-            if (res === 'ok') {
-              trackHistoryCopy()
-              requestAnimationFrame(() => {
-                specialCopiedItem.value = ''
-                specialCopyCount.value += 1
-              })
-            } else {
-              specialCopiedItem.value = ''
-              console.error('Failed to copy transformed text', res)
-            }
-          })
-          .catch(err => {
+      // Copy immediately; the delay only controls the visual feedback.
+      const res = await invoke('copy_text', { text: transformedText })
+      if (res === 'ok') {
+        trackHistoryCopy()
+        const finishCopy = () => {
+          requestAnimationFrame(() => {
             specialCopiedItem.value = ''
-            console.error('Failed to copy transformed text', err)
+            specialCopyCount.value += 1
           })
-      }, delay)
+        }
+        if (delay > 0) {
+          setTimeout(finishCopy, delay)
+        } else {
+          finishCopy()
+        }
+      } else {
+        specialCopiedItem.value = ''
+        console.error('Failed to copy transformed text', res)
+      }
     } catch (error) {
       // Clear UI feedback immediately on transformation error
       specialCopiedItem.value = ''

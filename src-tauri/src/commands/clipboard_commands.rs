@@ -83,6 +83,17 @@ pub struct TemplateOption {
   pub is_global: Option<bool>,
 }
 
+fn retry_clipboard_write<T, E>(mut write: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+  #[cfg(target_os = "windows")]
+  for _ in 0..4 {
+    match write() {
+      Ok(value) => return Ok(value),
+      Err(_) => thread::sleep(Duration::from_millis(20)),
+    }
+  }
+  write()
+}
+
 /// Another app can keep the clipboard open
 fn write_error(error: tauri_plugin_clipboard_manager::Error) -> String {
   eprintln!("Failed to write to clipboard: {}", error);
@@ -93,7 +104,7 @@ fn write_error(error: tauri_plugin_clipboard_manager::Error) -> String {
 pub fn copy_text(app_handle: AppHandle, text: String) -> String {
   let manager = app_handle.clipboard();
 
-  if let Err(e) = manager.write_text(text) {
+  if let Err(e) = retry_clipboard_write(|| manager.write_text(text.clone())) {
     return write_error(e);
   }
 
@@ -104,7 +115,7 @@ pub fn copy_text(app_handle: AppHandle, text: String) -> String {
 pub fn copy_paste(app_handle: AppHandle, text: String, delay: i32) -> String {
   let manager = app_handle.clipboard();
 
-  if let Err(e) = manager.write_text(text) {
+  if let Err(e) = retry_clipboard_write(|| manager.write_text(text.clone())) {
     return write_error(e);
   }
 
@@ -149,7 +160,7 @@ pub fn copy_history_item(app_handle: AppHandle, history_id: String) -> String {
       None => return "History item value is missing".to_string(),
     };
 
-    match manager.write_text(value) {
+    match retry_clipboard_write(|| manager.write_text(value.clone())) {
       Ok(_) => "ok".to_string(),
       Err(e) => write_error(e),
     }
@@ -167,7 +178,6 @@ pub fn copy_paste_history_item(app_handle: AppHandle, history_id: String, delay:
 }
 
 pub fn write_image_to_clipboard(base64_image: String) -> Result<(), String> {
-  let mut clipboard = Clipboard::new().unwrap();
   let decoded = base64::decode(&base64_image).map_err(|err| err.to_string())?;
   let img = image::load_from_memory(&decoded).map_err(|err| err.to_string())?;
   let pixels = img
@@ -181,10 +191,15 @@ pub fn write_image_to_clipboard(base64_image: String) -> Result<(), String> {
     width: img.width() as usize,
     bytes: Cow::Owned(pixels),
   };
-  clipboard
-    .set_image(img_data)
-    .map_err(|err| err.to_string())?;
-  Ok(())
+  retry_clipboard_write(|| {
+    let mut clipboard = Clipboard::new()?;
+    clipboard.set_image(ImageData {
+      height: img_data.height,
+      width: img_data.width,
+      bytes: Cow::Borrowed(img_data.bytes.as_ref()),
+    })
+  })
+  .map_err(|err| err.to_string())
 }
 
 #[tauri::command(async)]
@@ -237,7 +252,7 @@ pub async fn copy_clip_item(
               let settings_map = app_handle.state::<AppSettings>().all();
               let final_text = apply_global_templates(&filled_template, &settings_map);
 
-              if let Err(e) = manager.write_text(&final_text) {
+              if let Err(e) = retry_clipboard_write(|| manager.write_text(&final_text)) {
                 return write_error(e);
               }
 
@@ -312,7 +327,7 @@ pub async fn copy_clip_item(
       .await
       {
         Ok(response) => {
-          if let Err(e) = manager.write_text(&response) {
+          if let Err(e) = retry_clipboard_write(|| manager.write_text(&response)) {
             return write_error(e);
           }
           handle_response(&app_handle, item_id.clone(), response);
@@ -352,7 +367,7 @@ pub async fn copy_clip_item(
       match run_web_scraping(request).await {
         Ok(response) => {
           let content = response.scrapped_body.unwrap_or(response.body);
-          if let Err(e) = manager.write_text(&content) {
+          if let Err(e) = retry_clipboard_write(|| manager.write_text(&content)) {
             return write_error(e);
           }
           handle_response(&app_handle, item_id.clone(), content);
@@ -399,7 +414,7 @@ pub async fn copy_clip_item(
             return "Web request failed".to_string();
           }
 
-          if let Err(e) = manager.write_text(&content) {
+          if let Err(e) = retry_clipboard_write(|| manager.write_text(&content)) {
             return write_error(e);
           }
           handle_response(&app_handle, item_id.clone(), content);
@@ -456,7 +471,7 @@ pub async fn copy_clip_item(
       final_text = fill_dates(&final_text, &settings_map, &[]);
     }
 
-    match manager.write_text(final_text) {
+    match retry_clipboard_write(|| manager.write_text(final_text.clone())) {
       Ok(_) => "ok".to_string(),
       Err(e) => write_error(e),
     }
@@ -624,8 +639,7 @@ pub async fn run_form_fill(
     if let Some(value) = &field.value {
       tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
 
-      manager
-        .write_text(value.clone())
+      retry_clipboard_write(|| manager.write_text(value.clone()))
         .map_err(|e| format!("Failed to write to clipboard: {}", e))?;
 
       tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
